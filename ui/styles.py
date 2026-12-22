@@ -75,6 +75,14 @@ QLabel#noticeLabel {
     color: #ffdca8;
     font-size: 12px;
 }
+QLabel#statusLabel {
+    background-color: rgba(90, 200, 140, 12%);
+    border: 1px solid rgba(90, 200, 140, 38%);
+    border-radius: 10px;
+    padding: 8px 12px;
+    color: #a8f0c6;
+    font-size: 12px;
+}
 QLabel#footerLabel {
     color: rgba(194, 204, 229, 42%);
     font-size: 11px;

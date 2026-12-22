@@ -197,22 +197,29 @@ class SearchServiceTests(unittest.TestCase):
         self.assertEqual(unknown[0].kind, ResultKind.GOOGLE)
         self.assertIn("абракадабра", unknown[0].title)
 
-    def test_stub_execute_prints_to_console(self) -> None:
-        results = self.service.search("открыть проводник")
-        output = io.StringIO()
-        with redirect_stdout(output):
-            results[0].command.execute(CommandContext(query=results[0].query, config=AppConfig()))
-        self.assertIn("Открыть проводник", output.getvalue())
-        self.assertIn("заглушка", output.getvalue().lower())
+    def test_command_execute_and_google_fallback_execute(self) -> None:
+        # Stage 3a: команды реальные (без консольных заглушек). Проверяем, что
+        # Google fallback открывает браузер через webbrowser.
+        import webbrowser
+        opened = []
+        original = webbrowser.open
+        webbrowser.open = lambda url: opened.append(url) or True
+        self.addCleanup(setattr, webbrowser, "open", original)
 
-    def test_google_fallback_execute_is_also_a_stub(self) -> None:
-        fallback = self.service.search("нейросети")[-1]
-        output = io.StringIO()
-        with redirect_stdout(output):
-            fallback.command.execute(CommandContext(query=fallback.query, config=AppConfig()))
-        self.assertIn("Поиск в Google", output.getvalue())
-        self.assertIn("нейросети", output.getvalue())
-        self.assertIn("не отправлен", output.getvalue())
+        results = self.service.search("открыть терминал")
+        terminal = results[0]
+        google = results[-1]
+        self.assertEqual(terminal.title, "Открыть терминал")
+        self.assertEqual(google.kind, ResultKind.GOOGLE)
+
+        fallback = self.service.search("нейросети")[0]
+        fallback.command.execute(CommandContext(query=fallback.query, config=AppConfig()))
+        self.assertTrue(any("google.com/search" in url for url in opened))
+        # Stage 3a: запрос корректно percent-кодируется (quote_plus), поэтому
+        # проверяем закодированную форму, а не сырую кириллицу в URL.
+        from urllib.parse import quote_plus
+
+        self.assertTrue(any(quote_plus("нейросети") in url for url in opened))
 
     def test_priority_order_puts_exact_then_kinds(self) -> None:
         command = self.registry.all()[0]
@@ -228,11 +235,12 @@ class SearchServiceTests(unittest.TestCase):
                 make("program-low", ResultKind.PROGRAM, score=1),
                 make("program-high", ResultKind.PROGRAM, score=500),
                 make("exact-file", ResultKind.FILE, exact=True),
+                make("calc", ResultKind.CALCULATOR, score=100),
             ]
         )
         self.assertEqual(
             [result.title for result in results],
-            ["exact-file", "program-high", "program-low", "file", "url", "google"],
+            ["calc", "exact-file", "program-high", "program-low", "file", "url", "google"],
         )
 
     def test_future_provider_results_are_merged_and_ranked(self) -> None:

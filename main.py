@@ -61,6 +61,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         from app.commands import build_default_registry
         from app.controller import KbdLauncherController
         from app.stage2 import create_stage2_services
+        from core.web_actions import ClipboardActions
         from ui.icons import make_app_icon
     except ImportError as exc:
         print(
@@ -78,7 +79,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Палитра может быть скрыта: приложение живёт в трее, пока пользователь не выберет «Выход».
     qt_app.setQuitOnLastWindowClosed(False)
 
-    stage2 = create_stage2_services(config, config_path.expanduser().resolve().parent)
+    def _copy_to_clipboard(text: str) -> None:
+        clipboard = qt_app.clipboard()
+        if clipboard is not None:
+            clipboard.setText(text)
+
+    stage2 = create_stage2_services(
+        config,
+        config_path.expanduser().resolve().parent,
+        clipboard_actions=ClipboardActions(copy_text=_copy_to_clipboard),
+    )
     logger = logging.getLogger(__name__)
     logger.info("Кэш индекса: %s", stage2.index_manager.cache_path)
     controller = KbdLauncherController(
@@ -88,6 +98,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         providers=stage2.providers,
         index_manager=stage2.index_manager,
         index_provider=stage2.index_provider,
+        timer=stage2.timer,
     )
     controller.start(show_on_start=not args.hidden)
 

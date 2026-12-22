@@ -5,17 +5,27 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Protocol, Sequence
+from urllib.parse import quote_plus
+import webbrowser
 
 from core.commands import Command, CommandContext, CommandRegistry
 
 
 class ResultKind(IntEnum):
-    """Приоритетные группы результатов (чем меньше значение, тем выше)."""
+    """Приоритетные группы результатов.
 
-    PROGRAM = 0   # команды/программы; на Этапе 1 сюда попадают три заглушки
-    FILE = 1      # будущие файлы и папки
-    URL = 2       # будущие URL и домены
-    GOOGLE = 3    # Google fallback
+    Порядок приоритета (см. priority_bucket): калькулятор → системная команда →
+    точное совпадение имени → программа → файл/папка → URL/домен → Google fallback.
+    Системные команды и таймер всегда идут выше обычных совпадений.
+    """
+
+    CALCULATOR = 0
+    SYSTEM = 1
+    TIMER = 2
+    PROGRAM = 3
+    FILE = 4
+    URL = 5
+    GOOGLE = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,12 +41,26 @@ class SearchResult:
     # чтобы не менять старые позиционные вызовы SearchResult(...).
     icon_path: str | None = None
     alternate_command: Command | None = None
+    # Текст статуса после успешного выполнения (таймер: «Таймер запущен: 25:00»).
+    status_message: str | None = None
 
 
 def priority_bucket(result: SearchResult) -> int:
-    """0 — точное имя, затем PROGRAM → FILE → URL → GOOGLE (1…4)."""
+    """Порядок: калькулятор → SYSTEM/TIMER → точное имя → PROGRAM → FILE → URL → GOOGLE.
 
-    return 0 if result.exact else int(result.kind) + 1
+    Калькулятор намеренно выше точного совпадения имени: запрос вида "2+2"
+    должен давать результат вычисления, а не случайное совпадение по имени.
+    Системные команды появляются только при точном вводе, поэтому их группа
+    стоит сразу после калькулятора.
+    """
+
+    if result.kind is ResultKind.CALCULATOR:
+        return 0
+    if result.kind in (ResultKind.SYSTEM, ResultKind.TIMER):
+        return 1
+    if result.exact:
+        return 2
+    return int(result.kind)
 
 
 def sort_results(results: Sequence[SearchResult]) -> list[SearchResult]:
@@ -46,23 +70,14 @@ def sort_results(results: Sequence[SearchResult]) -> list[SearchResult]:
 
 
 class SearchProvider(Protocol):
-    """Точка расширения для будущих источников файлов, URL и программ.
-
-    На Этапе 1 конкретные провайдеры намеренно не реализованы. SearchService
-    уже умеет принимать их и сортировать результаты по ResultKind.
-    """
+    """Точка расширения для источников результатов (индекс, калькулятор, URL и т.д.)."""
 
     def search(self, query: str) -> Sequence[SearchResult]: ...
 
 
-def _execute_google_stub(query: str) -> None:
-    """Заглушка Google fallback: браузер на Этапе 1 не открывается."""
-
-    print(
-        f"[KbdLauncher] Заглушка «Поиск в Google»: запрос «{query}» "
-        "не отправлен — действие пока не реализовано.",
-        flush=True,
-    )
+def _open_google(query: str) -> None:
+    url = "https://www.google.com/search?q=" + quote_plus(query)
+    webbrowser.open(url)
 
 
 class SearchService:
@@ -72,9 +87,12 @@ class SearchService:
         self,
         registry: CommandRegistry,
         providers: Sequence[SearchProvider] | None = None,
+        fallback_provider: SearchProvider | None = None,
     ) -> None:
         self._registry = registry
         self._providers = tuple(providers or ())
+        # Внешний fallback (если передан) используется вместо встроенного.
+        self._fallback_provider = fallback_provider
 
     def search(self, query: str) -> list[SearchResult]:
         clean_query = " ".join(query.split())
@@ -107,30 +125,35 @@ class SearchService:
             for match in self._registry.search(clean_query)
         ]
 
-        # Будущие провайдеры уже встраиваются в общую сортировку.
+        # Провайдеры встраиваются в общую сортировку.
         for provider in self._providers:
             results.extend(provider.search(clean_query))
 
-        results.append(self._google_fallback(clean_query))
+        # Google fallback всегда последний пункт (совместимость со Stage 1/2).
+        # При этом реальные результаты (калькулятор/команды/программы/файлы/URL)
+        # остаются выше благодаря priority_bucket в sort_results.
+        if self._fallback_provider is not None:
+            results.extend(self._fallback_provider.search(clean_query))
+        else:
+            results.append(self._google_fallback(clean_query))
         return sort_results(results)
 
     @staticmethod
     def _google_fallback(query: str) -> SearchResult:
-        def handler(_context: CommandContext) -> None:
-            _execute_google_stub(query)
+        """Всегда доступный последний пункт: поиск в Google."""
 
-        fallback_command = Command(
-            name="Поиск в Google",
-            aliases=(),
-            description="Заглушка: Google-поиск появится позже.",
-            handler=handler,
+        command = Command(
+            name=f"Найти в Google: {query}",
+            aliases=("гугл", "google", "g"),
+            description="Открыть поиск в браузере по умолчанию",
+            handler=lambda ctx: _open_google(ctx.query),
         )
         return SearchResult(
-            title=f"Искать «{query}» в Google",
-            description="Заглушка · переход в браузер пока не реализован",
+            title=command.name,
+            description=command.description,
             kind=ResultKind.GOOGLE,
             score=0.0,
             exact=False,
-            command=fallback_command,
+            command=command,
             query=query,
         )

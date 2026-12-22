@@ -17,7 +17,8 @@ class TrayIcon(QObject):
         super().__init__(parent)
 
         self._tray = QSystemTrayIcon(make_app_icon(), self)
-        self._tray.setToolTip(f"KbdLauncher · {hotkey}")
+        self._base_tooltip = f"KbdLauncher · {hotkey}"
+        self._tray.setToolTip(self._base_tooltip)
 
         self._menu = QMenu()
         self._toggle_action = QAction("Показать палитру", self)
@@ -40,6 +41,20 @@ class TrayIcon(QObject):
 
     def set_palette_visible(self, visible: bool) -> None:
         self._toggle_action.setText("Скрыть палитру" if visible else "Показать палитру")
+
+    @property
+    def tooltip(self) -> str:
+        """Текущий tooltip трея (используется тестами и для отладки)."""
+
+        return self._tray.toolTip()
+
+    def set_timer_remaining(self, remaining: str | None) -> None:
+        """Показывает в tooltip оставшееся время таймера; None — обычный текст."""
+
+        if remaining is None:
+            self._tray.setToolTip(self._base_tooltip)
+        else:
+            self._tray.setToolTip(f"Таймер: {remaining}")
 
     def notify(self, title: str, message: str, *, error: bool = False) -> bool:
         """Показывает системное уведомление, если системный трей доступен."""

@@ -385,7 +385,8 @@ class Stage2FactoryTests(QtTestCase):
         )
         self.addCleanup(services.index_manager.stop)
         self.assertEqual(services.index_manager.cache_path, cache_path)
-        self.assertEqual(len(services.providers), 3)
+        # Stage 3a добавил калькулятор и URL, Stage 3b — системные команды и таймер.
+        self.assertEqual(len(services.providers), 7)
         self.assertIs(services.providers[-1], services.index_provider)
 
 

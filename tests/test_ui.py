@@ -4,6 +4,8 @@ import io
 import os
 import unittest
 from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
 
 # UI-тесты должны быть безоконными и не зависеть от рабочего стола.
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -110,13 +112,14 @@ class PaletteWindowTests(QtTestCase):
         self.assertEqual(emitted[0].title, "Открыть терминал")
         self.assertEqual(self.window.input.text(), "")
 
-        output = io.StringIO()
-        with redirect_stdout(output):
+        # Stage 3a: команда «Открыть терминал» теперь реальная (заглушки убраны).
+        # Проверяем вызов действия, не запуская настоящий терминал.
+        with mock.patch("app.system_actions.SystemActions.open_terminal") as open_terminal:
             emitted[0].command.execute(
                 CommandContext(query=emitted[0].query, config=AppConfig())
             )
-        self.assertIn("Открыть терминал", output.getvalue())
-        self.assertIn("заглушка", output.getvalue().lower())
+        open_terminal.assert_called_once()
+        self.assertEqual(open_terminal.call_args.args[0], Path.home())
 
     def test_fuzzy_and_google_fallback_are_visible(self) -> None:
         self._show()
@@ -233,14 +236,24 @@ class ControllerIntegrationTests(QtTestCase):
         controller.palette.input.setText("терминал")
         self.app.processEvents()
 
-        output = io.StringIO()
-        with redirect_stdout(output):
+        # Stage 3a: команда "Открыть терминал" теперь реальная (без заглушки).
+        # Проверяем сам факт выполнения команды и скрытие палитры.
+        executed = []
+        original = controller._execute_command
+        def spy(command, query="", *args, **kwargs):
+            executed.append((command.name, query))
+            # Не запускаем реальный терминал в тесте.
+            return None
+        controller._execute_command = spy
+        try:
             QTest.keyClick(controller.palette.input, Qt.Key.Key_Return)
-        self.app.processEvents()
+            self.app.processEvents()
+        finally:
+            controller._execute_command = original
 
         self.assertFalse(controller.palette.isVisible())
-        self.assertIn("Открыть терминал", output.getvalue())
-        self.assertIn("заглушка", output.getvalue().lower())
+        self.assertTrue(executed)
+        self.assertIn("терминал", executed[0][0].lower())
 
     def test_hotkey_failure_shows_notice_and_keeps_app_alive(self) -> None:
         fake = FakeKeyboard(error=ValueError("hotkey is busy"))

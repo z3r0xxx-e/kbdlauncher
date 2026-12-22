@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QSize, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QPropertyAnimation, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QKeyEvent, QPainter, QPalette
 from PySide6.QtWidgets import (
     QFrame,
@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.search import SearchResult, SearchService
+from core.search import ResultKind, SearchResult, SearchService
 from ui.icons import icon_for_result
 from ui.styles import DARK_STYLE
 from ui.window_focus import force_foreground_window
@@ -98,6 +98,9 @@ class PaletteWindow(QWidget):
     # Ctrl+Enter на файле: контроллер выполнит result.alternate_command (показ в Проводнике).
     alternate_activated = Signal(object)
     visibility_changed = Signal(bool)
+    # Подтверждение системной команды: пользователь ввёл текст и нажал Enter.
+    confirmation_submitted = Signal(str)
+    confirmation_cancelled = Signal()
 
     def __init__(
         self,
@@ -118,6 +121,9 @@ class PaletteWindow(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
+        # Режим подтверждения: Enter отправляет введённый текст, поиск не обновляется.
+        self._confirm_mode = False
+        self._default_placeholder = "Введите команду или запрос…"
         self._build_ui(hotkey)
         self.setStyleSheet(DARK_STYLE)
         self._style_placeholder()
@@ -163,12 +169,22 @@ class PaletteWindow(QWidget):
 
         self.input = QLineEdit(frame)
         self.input.setObjectName("queryInput")
-        self.input.setPlaceholderText("Введите команду или запрос…")
+        self.input.setPlaceholderText(self._default_placeholder)
         self.input.setMaxLength(500)
         self.input.setAccessibleName("Поисковый запрос")
         self.input.textChanged.connect(self._on_text_changed)
         self.input.installEventFilter(self)
         body.addWidget(self.input)
+
+        # Короткий статус (например, «Скопировано: 8») — отдельная строка под вводом.
+        self._status = QLabel(frame)
+        self._status.setObjectName("statusLabel")
+        self._status.setWordWrap(True)
+        self._status.hide()
+        self._status_timer = QTimer(self)
+        self._status_timer.setSingleShot(True)
+        self._status_timer.timeout.connect(self._status.hide)
+        body.addWidget(self._status)
 
         self.results = QListWidget(frame)
         self.results.setObjectName("resultsList")
@@ -200,6 +216,9 @@ class PaletteWindow(QWidget):
         self._refresh_results("")
 
     def _on_text_changed(self, text: str) -> None:
+        if self._confirm_mode:
+            # Во время подтверждения список не перестраиваем: важен только ввод y.
+            return
         self._refresh_results(text)
 
     def refresh_results(self) -> None:
@@ -239,10 +258,42 @@ class PaletteWindow(QWidget):
         self._notice.setText(message)
         self._notice.show()
 
+    def show_status(self, message: str, timeout_ms: int = 1800) -> None:
+        """Короткое уведомление (например, «Скопировано: 8»)."""
+        self._status.setText(message)
+        self._status.show()
+        self._status_timer.start(max(300, timeout_ms))
+
+    def begin_confirmation(self, prompt: str) -> None:
+        """Переводит палитру в режим подтверждения (системные команды Этапа 3b)."""
+
+        self._confirm_mode = True
+        self.input.blockSignals(True)
+        self.input.clear()
+        self.input.blockSignals(False)
+        self.input.setPlaceholderText("y — подтвердить · Esc — отмена")
+        self.show_notice(prompt)
+        self.results.clear()
+        self.input.setFocus()
+
+    def end_confirmation(self) -> None:
+        """Возвращает обычный режим поиска и обновляет список."""
+
+        self._exit_confirm_mode()
+        self._refresh_results(self.input.text())
+
+    def _exit_confirm_mode(self) -> None:
+        if not self._confirm_mode:
+            return
+        self._confirm_mode = False
+        self._notice.hide()
+        self.input.setPlaceholderText(self._default_placeholder)
+
     def show_palette(self) -> None:
         """Показывает палитру по центру экрана с плавным появлением."""
 
         self._fade.stop()
+        self._exit_confirm_mode()
         self._reset_query()
         self._center_on_screen()
         self.setWindowOpacity(0.0)
@@ -258,6 +309,7 @@ class PaletteWindow(QWidget):
 
     def hide_palette(self) -> None:
         self._fade.stop()
+        self._exit_confirm_mode()
         self.hide()
         self.setWindowOpacity(1.0)
         self._reset_query()
@@ -283,18 +335,33 @@ class PaletteWindow(QWidget):
             self.results.scrollToItem(item)
 
     def _activate_current(self, *, reveal: bool = False) -> None:
+        if self._confirm_mode:
+            # В режиме подтверждения Enter отправляет введённый текст контроллеру.
+            self.confirmation_submitted.emit(self.input.text())
+            return
         item = self.results.currentItem()
         if item is None:
             return
         result = item.data(_RESULT_ROLE)
         if not isinstance(result, SearchResult):
             return
-        # Скрываемся до execute: будущие действия смогут открыть своё окно поверх.
-        self.hide_palette()
+        # Калькулятор/таймер: палитра остаётся видимой, чтобы показать статус.
+        # Системные команды: палитра остаётся видимой для баннера подтверждения.
+        keeps_open = not reveal and result.kind in (
+            ResultKind.CALCULATOR,
+            ResultKind.TIMER,
+            ResultKind.SYSTEM,
+        )
+        if not keeps_open:
+            # Скрываемся до execute: будущие действия смогут открыть своё окно поверх.
+            self.hide_palette()
         if reveal and result.alternate_command is not None:
             self.alternate_activated.emit(result)
             return
         self.result_activated.emit(result)
+        if keeps_open and result.kind is not ResultKind.SYSTEM:
+            # Прячем палитру после короткого показа статуса.
+            QTimer.singleShot(900, self.hide_palette)
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - имя метода из Qt API
         if watched is self.input and event.type() == QEvent.Type.KeyPress:
@@ -310,13 +377,19 @@ class PaletteWindow(QWidget):
                 self._activate_current(reveal=reveal)
                 return True
             if key == Qt.Key.Key_Escape:
-                self.hide_palette()
+                if self._confirm_mode:
+                    self.confirmation_cancelled.emit()
+                else:
+                    self.hide_palette()
                 return True
         return super().eventFilter(watched, event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802 - имя метода из Qt API
         if event.key() == Qt.Key.Key_Escape:
-            self.hide_palette()
+            if self._confirm_mode:
+                self.confirmation_cancelled.emit()
+            else:
+                self.hide_palette()
             event.accept()
             return
         super().keyPressEvent(event)

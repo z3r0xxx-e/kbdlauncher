@@ -7,11 +7,15 @@ from pathlib import Path
 
 from app.index_manager import IndexManager
 from app.system_actions import SystemActions
+from app.timer import CountdownTimer
 from config import AppConfig
 from core.index import default_index_cache_path
 from core.index_search import IndexSearchProvider, QuickFolderProvider, TerminalProvider
 from core.indexer import IndexLocations, available_quick_folders, discover_locations
+from core.power import PowerActions, SystemCommandProvider
 from core.search import SearchProvider
+from core.timer_command import TimerProvider
+from core.web_actions import CalculatorProvider, ClipboardActions, UrlProvider
 
 
 @dataclass(slots=True)
@@ -20,6 +24,7 @@ class Stage2Services:
     actions: SystemActions
     index_manager: IndexManager
     index_provider: IndexSearchProvider
+    timer: CountdownTimer
     providers: tuple[SearchProvider, ...]
 
 
@@ -30,6 +35,9 @@ def create_stage2_services(
     cache_path: Path | None = None,
     actions: SystemActions | None = None,
     locations: IndexLocations | None = None,
+    clipboard_actions: ClipboardActions | None = None,
+    timer: CountdownTimer | None = None,
+    power_actions: PowerActions | None = None,
 ) -> Stage2Services:
     """Создаёт фоновый индекс, быстрые папки и команду терминала."""
 
@@ -37,6 +45,8 @@ def create_stage2_services(
         config.project_folder, base_dir=config_dir
     )
     resolved_actions = actions or SystemActions()
+    resolved_clipboard = clipboard_actions or ClipboardActions(copy_text=lambda _t: None)
+    resolved_timer = timer if timer is not None else CountdownTimer()
 
     index_provider = IndexSearchProvider(resolved_actions)
     quick_provider = QuickFolderProvider(
@@ -55,7 +65,16 @@ def create_stage2_services(
         actions=resolved_actions,
         index_manager=manager,
         index_provider=index_provider,
-        # При равном счёте быстрый алиас dl должен идти раньше случайного файла.
-        providers=(quick_provider, terminal_provider, index_provider),
+        timer=resolved_timer,
+        # Порядок: калькулятор/URL/системные команды/таймер, затем быстрые папки/term, затем индекс.
+        providers=(
+            CalculatorProvider(resolved_clipboard),
+            UrlProvider(),
+            SystemCommandProvider(power_actions),
+            TimerProvider(resolved_timer),
+            quick_provider,
+            terminal_provider,
+            index_provider,
+        ),
     )
 

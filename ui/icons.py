@@ -14,6 +14,9 @@ _FILE_ICON_CACHE: dict[str, QIcon | None] = {}
 _FILE_ICON_PROVIDER: QFileIconProvider | None = None
 
 _KIND_COLORS: dict[ResultKind, tuple[str, str]] = {
+    ResultKind.CALCULATOR: ("#7BD88F", "#3C9E58"),
+    ResultKind.SYSTEM: ("#F0796F", "#C2433C"),
+    ResultKind.TIMER: ("#8FB8FF", "#4F7BD8"),
     ResultKind.PROGRAM: ("#6C8CFF", "#3F5FD8"),
     ResultKind.FILE: ("#E2B25A", "#B37A28"),
     ResultKind.URL: ("#37BFB0", "#1B8880"),
@@ -91,6 +94,12 @@ def icon_for_result(kind: ResultKind, title: str, icon_path: str | None = None) 
 
     if kind is ResultKind.GOOGLE:
         glyph = "G"
+    elif kind is ResultKind.CALCULATOR:
+        glyph = "="
+    elif kind is ResultKind.SYSTEM:
+        glyph = "!"
+    elif kind is ResultKind.TIMER:
+        glyph = "T"
     else:
         glyph = next((char.upper() for char in title.strip() if char.isalnum()), "?")
     key = (kind, glyph, icon_path)
