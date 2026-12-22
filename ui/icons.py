@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QFileInfo, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPixmap
+from PySide6.QtWidgets import QFileIconProvider
 
 from core.search import ResultKind
 
 _SIZES = (16, 24, 32, 40, 48, 64, 96, 128)
-_ICON_CACHE: dict[tuple[ResultKind, str], QIcon] = {}
+_ICON_CACHE: dict[tuple[ResultKind, str, str | None], QIcon] = {}
+_FILE_ICON_CACHE: dict[str, QIcon | None] = {}
+_FILE_ICON_PROVIDER: QFileIconProvider | None = None
 
 _KIND_COLORS: dict[ResultKind, tuple[str, str]] = {
     ResultKind.PROGRAM: ("#6C8CFF", "#3F5FD8"),
@@ -60,18 +63,48 @@ def make_app_icon() -> QIcon:
     return _badge_icon("K", "#7B97FF", "#3957D0")
 
 
-def icon_for_result(kind: ResultKind, title: str) -> QIcon:
-    """Возвращает кешированную иконку-заглушку для строки результата."""
+def _shell_icon(icon_path: str) -> QIcon | None:
+    """Пытается получить настоящую иконку файла/ярлыка через оболочку Windows."""
+
+    global _FILE_ICON_PROVIDER
+    if icon_path in _FILE_ICON_CACHE:
+        return _FILE_ICON_CACHE[icon_path]
+
+    icon: QIcon | None = None
+    try:
+        file_info = QFileInfo(icon_path)
+        if file_info.exists():
+            if _FILE_ICON_PROVIDER is None:
+                _FILE_ICON_PROVIDER = QFileIconProvider()
+            candidate = _FILE_ICON_PROVIDER.icon(file_info)
+            if not candidate.isNull():
+                icon = candidate
+    except Exception:  # noqa: BLE001 - сбой оболочки не должен ломать палитру
+        icon = None
+
+    _FILE_ICON_CACHE[icon_path] = icon
+    return icon
+
+
+def icon_for_result(kind: ResultKind, title: str, icon_path: str | None = None) -> QIcon:
+    """Возвращает иконку файла либо цветную иконку-заглушку по типу результата."""
 
     if kind is ResultKind.GOOGLE:
         glyph = "G"
     else:
         glyph = next((char.upper() for char in title.strip() if char.isalnum()), "?")
-    key = (kind, glyph)
+    key = (kind, glyph, icon_path)
     cached = _ICON_CACHE.get(key)
-    if cached is None:
-        top, bottom = _KIND_COLORS[kind]
-        cached = _badge_icon(glyph, top, bottom)
-        _ICON_CACHE[key] = cached
-    return cached
+    if cached is not None:
+        return cached
 
+    if icon_path:
+        shell_icon = _shell_icon(icon_path)
+        if shell_icon is not None:
+            _ICON_CACHE[key] = shell_icon
+            return shell_icon
+
+    top, bottom = _KIND_COLORS[kind]
+    placeholder = _badge_icon(glyph, top, bottom)
+    _ICON_CACHE[key] = placeholder
+    return placeholder

@@ -27,6 +27,10 @@ class SearchResult:
     exact: bool
     command: Command
     query: str
+    # Необязательные поля Этапа 2 добавлены с значениями по умолчанию,
+    # чтобы не менять старые позиционные вызовы SearchResult(...).
+    icon_path: str | None = None
+    alternate_command: Command | None = None
 
 
 def priority_bucket(result: SearchResult) -> int:

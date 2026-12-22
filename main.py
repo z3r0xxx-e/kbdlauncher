@@ -60,6 +60,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         from app.commands import build_default_registry
         from app.controller import KbdLauncherController
+        from app.stage2 import create_stage2_services
         from ui.icons import make_app_icon
     except ImportError as exc:
         print(
@@ -77,7 +78,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Палитра может быть скрыта: приложение живёт в трее, пока пользователь не выберет «Выход».
     qt_app.setQuitOnLastWindowClosed(False)
 
-    controller = KbdLauncherController(qt_app, config, build_default_registry())
+    stage2 = create_stage2_services(config, config_path.expanduser().resolve().parent)
+    logger = logging.getLogger(__name__)
+    logger.info("Кэш индекса: %s", stage2.index_manager.cache_path)
+    controller = KbdLauncherController(
+        qt_app,
+        config,
+        build_default_registry(),
+        providers=stage2.providers,
+        index_manager=stage2.index_manager,
+        index_provider=stage2.index_provider,
+    )
     controller.start(show_on_start=not args.hidden)
 
     # Позволяем остановить приложение из терминала клавишами Ctrl+C / SIGTERM.

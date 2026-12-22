@@ -66,7 +66,9 @@ class _ResultRow(QWidget):
         icon_label = QLabel(self)
         icon_label.setFixedSize(36, 36)
         icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        icon_label.setPixmap(icon_for_result(result.kind, result.title).pixmap(36, 36))
+        icon_label.setPixmap(
+            icon_for_result(result.kind, result.title, result.icon_path).pixmap(36, 36)
+        )
 
         text_layout = QVBoxLayout()
         text_layout.setContentsMargins(0, 0, 0, 0)
@@ -93,6 +95,8 @@ class PaletteWindow(QWidget):
     """Frameless-палитра: показывает результаты и обрабатывает клавиши навигации."""
 
     result_activated = Signal(object)
+    # Ctrl+Enter на файле: контроллер выполнит result.alternate_command (показ в Проводнике).
+    alternate_activated = Signal(object)
     visibility_changed = Signal(bool)
 
     def __init__(
@@ -176,7 +180,10 @@ class PaletteWindow(QWidget):
         self.results.setAccessibleName("Результаты поиска")
         body.addWidget(self.results, 1)
 
-        footer = QLabel("↑ ↓ — выбрать   ·   Enter — выполнить   ·   Esc — скрыть", frame)
+        footer = QLabel(
+            "↑ ↓ — выбрать   ·   Enter — открыть   ·   Ctrl+Enter — в Проводнике   ·   Esc — скрыть",
+            frame,
+        )
         footer.setObjectName("footerLabel")
         footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
         body.addWidget(footer)
@@ -194,6 +201,11 @@ class PaletteWindow(QWidget):
 
     def _on_text_changed(self, text: str) -> None:
         self._refresh_results(text)
+
+    def refresh_results(self) -> None:
+        """Перезапускает поиск по текущему запросу (после фонового обновления индекса)."""
+
+        self._refresh_results(self.input.text())
 
     def _refresh_results(self, query: str) -> None:
         found = self._search.search(query)
@@ -270,7 +282,7 @@ class PaletteWindow(QWidget):
         if item is not None:
             self.results.scrollToItem(item)
 
-    def _activate_current(self) -> None:
+    def _activate_current(self, *, reveal: bool = False) -> None:
         item = self.results.currentItem()
         if item is None:
             return
@@ -279,6 +291,9 @@ class PaletteWindow(QWidget):
             return
         # Скрываемся до execute: будущие действия смогут открыть своё окно поверх.
         self.hide_palette()
+        if reveal and result.alternate_command is not None:
+            self.alternate_activated.emit(result)
+            return
         self.result_activated.emit(result)
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - имя метода из Qt API
@@ -291,7 +306,8 @@ class PaletteWindow(QWidget):
                 self._move_selection(-1)
                 return True
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                self._activate_current()
+                reveal = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+                self._activate_current(reveal=reveal)
                 return True
             if key == Qt.Key.Key_Escape:
                 self.hide_palette()

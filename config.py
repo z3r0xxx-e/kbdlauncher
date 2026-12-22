@@ -10,6 +10,8 @@ from typing import Any
 
 DEFAULT_HOTKEY = "ctrl+space"
 SUPPORTED_THEME = "dark"
+DEFAULT_TERMINAL_SHELL = "cmd"
+SUPPORTED_TERMINAL_SHELLS = {"cmd", "powershell"}
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().with_name("config.json")
 
 
@@ -26,15 +28,21 @@ class AppConfig:
     folders_to_index: list[str] = field(default_factory=list)
     project_folder: str = ""
     clipboard_limit: int = 10
+    # Необязательное поле Этапа 2. В JSON по умолчанию не пишется, чтобы
+    # сохранить прежний формат config.json; добавляется только при отличии от cmd.
+    terminal_shell: str = DEFAULT_TERMINAL_SHELL
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "hotkey": self.hotkey,
             "theme": self.theme,
             "folders_to_index": list(self.folders_to_index),
             "project_folder": self.project_folder,
             "clipboard_limit": self.clipboard_limit,
         }
+        if self.terminal_shell != DEFAULT_TERMINAL_SHELL:
+            data["terminal_shell"] = self.terminal_shell
+        return data
 
 
 def _parse_config(raw: Any) -> AppConfig:
@@ -69,12 +77,20 @@ def _parse_config(raw: Any) -> AppConfig:
     ):
         raise ConfigError("поле 'clipboard_limit' должно быть положительным целым числом")
 
+    terminal_shell = raw.get("terminal_shell", defaults.terminal_shell)
+    if not isinstance(terminal_shell, str):
+        raise ConfigError("поле 'terminal_shell' должно быть строкой 'cmd' или 'powershell'")
+    terminal_shell = terminal_shell.strip().casefold()
+    if terminal_shell not in SUPPORTED_TERMINAL_SHELLS:
+        raise ConfigError("поле 'terminal_shell': поддерживаются только 'cmd' и 'powershell'")
+
     return AppConfig(
         hotkey=hotkey.strip(),
         theme=theme,
         folders_to_index=list(folders),
         project_folder=project_folder,
         clipboard_limit=clipboard_limit,
+        terminal_shell=terminal_shell,
     )
 
 
@@ -128,4 +144,3 @@ def load_or_create_config(path: str | Path = DEFAULT_CONFIG_PATH) -> AppConfig:
         save_config(config, config_path)
         return config
     return load_config(config_path)
-
