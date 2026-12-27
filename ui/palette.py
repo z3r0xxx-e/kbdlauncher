@@ -101,6 +101,9 @@ class PaletteWindow(QWidget):
     # Подтверждение системной команды: пользователь ввёл текст и нажал Enter.
     confirmation_submitted = Signal(str)
     confirmation_cancelled = Signal()
+    # Испускается до show()/activateWindow(), чтобы контроллер успел запомнить
+    # окно, которое было на переднем плане до палитры.
+    about_to_show = Signal()
 
     def __init__(
         self,
@@ -134,6 +137,13 @@ class PaletteWindow(QWidget):
         self._fade.setStartValue(0.0)
         self._fade.setEndValue(1.0)
         self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        # Автоскрытие после статуса — отменяемое: оконные команды и повторный
+        # показ палитры не должны скрываться старым отложенным таймером.
+        self._auto_hide_timer = QTimer(self)
+        self._auto_hide_timer.setSingleShot(True)
+        self._auto_hide_timer.setInterval(900)
+        self._auto_hide_timer.timeout.connect(self.hide_palette)
 
         self._refresh_results("")
 
@@ -215,6 +225,12 @@ class PaletteWindow(QWidget):
         self.input.blockSignals(False)
         self._refresh_results("")
 
+    def clear_query(self) -> None:
+        """Очищает поле ввода и возвращает в него фокус, оставляя палитру открытой."""
+
+        self._reset_query()
+        self.input.setFocus(Qt.FocusReason.OtherFocusReason)
+
     def _on_text_changed(self, text: str) -> None:
         if self._confirm_mode:
             # Во время подтверждения список не перестраиваем: важен только ввод y.
@@ -292,6 +308,9 @@ class PaletteWindow(QWidget):
     def show_palette(self) -> None:
         """Показывает палитру по центру экрана с плавным появлением."""
 
+        self._auto_hide_timer.stop()
+        if not self.isVisible():
+            self.about_to_show.emit()
         self._fade.stop()
         self._exit_confirm_mode()
         self._reset_query()
@@ -308,6 +327,7 @@ class PaletteWindow(QWidget):
         self._fade.start()
 
     def hide_palette(self) -> None:
+        self._auto_hide_timer.stop()
         self._fade.stop()
         self._exit_confirm_mode()
         self.hide()
@@ -345,12 +365,15 @@ class PaletteWindow(QWidget):
         result = item.data(_RESULT_ROLE)
         if not isinstance(result, SearchResult):
             return
-        # Калькулятор/таймер: палитра остаётся видимой, чтобы показать статус.
+        # Калькулятор/таймер/история буфера: палитра остаётся видимой, чтобы показать статус.
         # Системные команды: палитра остаётся видимой для баннера подтверждения.
         keeps_open = not reveal and result.kind in (
             ResultKind.CALCULATOR,
             ResultKind.TIMER,
             ResultKind.SYSTEM,
+            ResultKind.CLIPBOARD,
+            ResultKind.WINDOW,
+            ResultKind.AUTOSTART,
         )
         if not keeps_open:
             # Скрываемся до execute: будущие действия смогут открыть своё окно поверх.
@@ -359,9 +382,13 @@ class PaletteWindow(QWidget):
             self.alternate_activated.emit(result)
             return
         self.result_activated.emit(result)
-        if keeps_open and result.kind is not ResultKind.SYSTEM:
-            # Прячем палитру после короткого показа статуса.
-            QTimer.singleShot(900, self.hide_palette)
+        if keeps_open and result.kind not in (ResultKind.SYSTEM, ResultKind.WINDOW):
+            # Прячем палитру после короткого показа статуса. Команды закрытия
+            # окон не скрывают её: после cls ввод очищен и готов к следующей команде.
+            self._auto_hide_timer.start()
+        else:
+            # Отменяем автоскрытие, оставшееся от предыдущего статуса.
+            self._auto_hide_timer.stop()
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - имя метода из Qt API
         if watched is self.input and event.type() == QEvent.Type.KeyPress:

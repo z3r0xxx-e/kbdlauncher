@@ -14,18 +14,24 @@ from core.commands import Command, CommandContext, CommandRegistry
 class ResultKind(IntEnum):
     """Приоритетные группы результатов.
 
-    Порядок приоритета (см. priority_bucket): калькулятор → системная команда →
-    точное совпадение имени → программа → файл/папка → URL/домен → Google fallback.
-    Системные команды и таймер всегда идут выше обычных совпадений.
+    Порядок приоритета (см. priority_bucket): калькулятор → точное совпадение
+    системной команды/таймера/cb/оконной команды/автозапуска → точное имя
+    программы → программа → файл/папка → URL/домен → Google fallback.
+    Эти точные команды всегда идут выше обычных совпадений.
     """
 
     CALCULATOR = 0
     SYSTEM = 1
     TIMER = 2
-    PROGRAM = 3
-    FILE = 4
-    URL = 5
-    GOOGLE = 6
+    CLIPBOARD = 3
+    PROGRAM = 4
+    FILE = 5
+    URL = 6
+    GOOGLE = 7
+    # Этап 3c: команды закрытия окон и автозапуска. Значения добавлены в конец,
+    # чтобы не сдвигать числовые значения уже существующих видов.
+    WINDOW = 8
+    AUTOSTART = 9
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,17 +52,24 @@ class SearchResult:
 
 
 def priority_bucket(result: SearchResult) -> int:
-    """Порядок: калькулятор → SYSTEM/TIMER → точное имя → PROGRAM → FILE → URL → GOOGLE.
+    """Порядок: калькулятор → SYSTEM/TIMER/CLIPBOARD/WINDOW/AUTOSTART → точное имя → PROGRAM → FILE → URL → GOOGLE.
 
     Калькулятор намеренно выше точного совпадения имени: запрос вида "2+2"
     должен давать результат вычисления, а не случайное совпадение по имени.
-    Системные команды появляются только при точном вводе, поэтому их группа
-    стоит сразу после калькулятора.
+    Системные, оконные команды, таймер, история буфера и автозапуск появляются
+    только при точном вводе своей команды, поэтому их группа стоит сразу после
+    калькулятора и выше точного имени программы с тем же текстом.
     """
 
     if result.kind is ResultKind.CALCULATOR:
         return 0
-    if result.kind in (ResultKind.SYSTEM, ResultKind.TIMER):
+    if result.kind in (
+        ResultKind.SYSTEM,
+        ResultKind.TIMER,
+        ResultKind.CLIPBOARD,
+        ResultKind.WINDOW,
+        ResultKind.AUTOSTART,
+    ):
         return 1
     if result.exact:
         return 2

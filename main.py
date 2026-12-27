@@ -99,6 +99,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         index_manager=stage2.index_manager,
         index_provider=stage2.index_provider,
         timer=stage2.timer,
+        clipboard_history=stage2.clipboard_history,
     )
     controller.start(show_on_start=not args.hidden)
 

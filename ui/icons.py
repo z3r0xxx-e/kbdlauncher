@@ -17,10 +17,13 @@ _KIND_COLORS: dict[ResultKind, tuple[str, str]] = {
     ResultKind.CALCULATOR: ("#7BD88F", "#3C9E58"),
     ResultKind.SYSTEM: ("#F0796F", "#C2433C"),
     ResultKind.TIMER: ("#8FB8FF", "#4F7BD8"),
+    ResultKind.CLIPBOARD: ("#C9A7FF", "#7A5BD0"),
     ResultKind.PROGRAM: ("#6C8CFF", "#3F5FD8"),
     ResultKind.FILE: ("#E2B25A", "#B37A28"),
     ResultKind.URL: ("#37BFB0", "#1B8880"),
     ResultKind.GOOGLE: ("#58A6FF", "#3475D6"),
+    ResultKind.WINDOW: ("#F0A35E", "#C56B24"),
+    ResultKind.AUTOSTART: ("#7FD1C8", "#2F8F86"),
 }
 
 
@@ -100,6 +103,12 @@ def icon_for_result(kind: ResultKind, title: str, icon_path: str | None = None) 
         glyph = "!"
     elif kind is ResultKind.TIMER:
         glyph = "T"
+    elif kind is ResultKind.CLIPBOARD:
+        glyph = "C"
+    elif kind is ResultKind.WINDOW:
+        glyph = "W"
+    elif kind is ResultKind.AUTOSTART:
+        glyph = "A"
     else:
         glyph = next((char.upper() for char in title.strip() if char.isalnum()), "?")
     key = (kind, glyph, icon_path)

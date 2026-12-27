@@ -6,17 +6,27 @@ import logging
 from collections.abc import Sequence
 
 from PySide6.QtCore import QObject, Qt, QTimer, Slot
+from PySide6.QtGui import QClipboard
 from PySide6.QtWidgets import QApplication
 
+from app.clipboard_watcher import ClipboardWatcher
 from app.hotkey import GlobalHotkey, HotkeyRegistrationError
 from app.index_manager import IndexManager
 from app.timer import CountdownTimer
 from config import AppConfig
+from core.autostart import AutostartError
+from core.clipboard_history import ClipboardHistory
 from core.commands import Command, CommandContext, CommandRegistry
 from core.index import IndexSnapshot
 from core.index_search import IndexSearchProvider
 from core.matching import normalize
 from core.search import ResultKind, SearchProvider, SearchResult, SearchService
+from core.window_actions import (
+    WindowActionError,
+    WindowActionsLike,
+    WindowCommandProvider,
+    WindowContext,
+)
 from ui.palette import PaletteWindow
 from ui.tray import TrayIcon
 
@@ -38,6 +48,9 @@ class KbdLauncherController(QObject):
         index_manager: IndexManager | None = None,
         index_provider: IndexSearchProvider | None = None,
         timer: CountdownTimer | None = None,
+        clipboard_history: ClipboardHistory | None = None,
+        clipboard: QClipboard | None = None,
+        window_actions: WindowActionsLike | None = None,
         confirmation_timeout_ms: int = 5000,
     ) -> None:
         super().__init__(parent)
@@ -49,22 +62,54 @@ class KbdLauncherController(QObject):
         self._index_provider = index_provider
         # Таймер Этапа 3b живёт всё время работы приложения (один на приложение).
         self._timer = timer if timer is not None else CountdownTimer(self)
+        # История буфера Этапа 3b-2: только в памяти, лимит из конфига.
+        self._clipboard_history = (
+            clipboard_history
+            if clipboard_history is not None
+            else ClipboardHistory(limit=config.clipboard_limit)
+        )
         self._confirmation_timeout_ms = max(1, int(confirmation_timeout_ms))
         self._pending_system: SearchResult | None = None
         self._confirm_timer = QTimer(self)
         self._confirm_timer.setSingleShot(True)
         self._confirm_timer.timeout.connect(self._cancel_system_confirmation)
 
-        self._search = SearchService(registry, providers)
+        provider_list = list(providers or ())
+        window_provider = next(
+            (
+                provider
+                for provider in provider_list
+                if isinstance(provider, WindowCommandProvider)
+            ),
+            None,
+        )
+        if window_provider is None and window_actions is not None:
+            # В приложении провайдера собирает Stage2; этот путь нужен для
+            # интеграционных тестов и прямого создания контроллера.
+            window_provider = WindowCommandProvider(window_actions, WindowContext())
+            provider_list.append(window_provider)
+        self._window_provider = window_provider
+        self._window_context = window_provider.context if window_provider else None
+
+        self._search = SearchService(registry, provider_list)
         self._palette = PaletteWindow(self._search, hotkey=config.hotkey)
         self._tray = TrayIcon(config.hotkey, self)
         # В тестах можно подменить бэкенд хоткея; в приложении используется keyboard.
         self._hotkey = hotkey if hotkey is not None else GlobalHotkey(self)
+        # Фоновый слушатель буфера: в тестах сюда передаётся мок/QClipboard с
+        # подставным содержимым, в приложении — системный qt_app.clipboard().
+        resolved_clipboard = clipboard if clipboard is not None else self._app.clipboard()
+        self._clipboard_watcher = ClipboardWatcher(
+            resolved_clipboard, self._clipboard_history, self
+        )
 
         self._palette.result_activated.connect(self._execute_result)
         self._palette.alternate_activated.connect(self._execute_alternate)
         self._palette.confirmation_submitted.connect(self._on_confirmation_submitted)
         self._palette.confirmation_cancelled.connect(self._cancel_system_confirmation)
+        # Важно: сигнал испускается до show()/activateWindow(), когда на переднем
+        # плане ещё находится окно, которое нужно запомнить для команды cls.
+        self._palette.about_to_show.connect(self._remember_previous_window)
         self._palette.visibility_changed.connect(self._tray.set_palette_visible)
         self._tray.toggle_requested.connect(self._palette.toggle)
         self._tray.quit_requested.connect(self.quit)
@@ -79,6 +124,33 @@ class KbdLauncherController(QObject):
     @property
     def palette(self) -> PaletteWindow:
         return self._palette
+
+    @property
+    def previous_window_hwnd(self) -> int | None:
+        if self._window_context is None:
+            return None
+        return self._window_context.previous_hwnd
+
+    @Slot()
+    def _remember_previous_window(self) -> None:
+        """Запоминает HWND переднего окна до того, как палитра получит фокус."""
+
+        if self._window_provider is None or self._window_context is None:
+            return
+        try:
+            raw_hwnd = self._window_provider.actions.foreground_window()
+            previous_hwnd = int(raw_hwnd) if raw_hwnd else None
+        except Exception:
+            logger.debug("Не удалось получить HWND активного окна", exc_info=True)
+            previous_hwnd = None
+        try:
+            own_hwnd = int(self._palette.winId()) or None
+        except Exception:
+            own_hwnd = None
+        if previous_hwnd is not None and previous_hwnd == own_hwnd:
+            previous_hwnd = None
+        self._window_context.previous_hwnd = previous_hwnd
+        self._window_context.own_hwnd = own_hwnd
 
     def start(self, *, show_on_start: bool = True) -> None:
         if self._started:
@@ -134,6 +206,14 @@ class KbdLauncherController(QObject):
         context = CommandContext(query=query, config=self._config)
         try:
             command.execute(context)
+        except (WindowActionError, AutostartError) as exc:
+            # Это ожидаемые ошибки действий (окно уже закрыто, реестр недоступен):
+            # показываем точный текст без технической обёртки.
+            logger.info(
+                "Команда %r не выполнена: %s", getattr(command, "name", command), exc
+            )
+            self._palette.show_notice(str(exc))
+            return False
         except Exception as exc:
             # Ошибка одной команды не должна завершать приложение: показываем её в палитре.
             logger.exception("Ошибка выполнения команды %r", getattr(command, "name", command))
@@ -147,11 +227,19 @@ class KbdLauncherController(QObject):
                 self._palette.show_status(f"Скопировано: {value}")
             elif result.status_message:
                 self._palette.show_status(result.status_message)
+            if result.kind is ResultKind.WINDOW:
+                # После успешного закрытия окна палитра остаётся на экране,
+                # поле очищается и фокус возвращается в него для новой команды.
+                self._palette.clear_query()
         return True
 
     @property
     def timer(self) -> CountdownTimer:
         return self._timer
+
+    @property
+    def clipboard_history(self) -> ClipboardHistory:
+        return self._clipboard_history
 
     def _begin_system_confirmation(self, result: SearchResult) -> None:
         """Первый Enter на системной команде: баннер и ожидание "y" (5 секунд)."""
@@ -226,6 +314,7 @@ class KbdLauncherController(QObject):
             return
         self._shut_down = True
         self._confirm_timer.stop()
+        self._clipboard_watcher.stop()
         self._timer.cancel()
         if self._index_manager is not None:
             self._index_manager.stop()
